@@ -11,7 +11,9 @@ import type {
 type EventEmitter = (event: string, data: unknown) => void;
 
 const DATA_DIR = path.resolve(process.cwd(), "data");
-const POLL_INTERVAL_MS = 3_000;
+const POLL_INTERVAL_MS = 5_000;
+const RPC_MAX_RETRIES = 4;
+const RATE_LIMIT_COOLDOWN_MS = 30_000;
 const TOKEN_TTL_MS = 4 * 60 * 1_000;
 const TOKEN_EXPIRY_CHECK_MS = 1_000;
 const MAX_TOKENS = 5;
@@ -27,6 +29,7 @@ export class WalletTrackingMonitor {
   private pollTimer: NodeJS.Timeout | null = null;
   private expiryTimer: NodeJS.Timeout;
   private polling = false;
+  private backoffUntil = 0;
   private tokens: WalletMintEvent[] = [];
 
   constructor(emit: EventEmitter, slot = 0) {
@@ -259,19 +262,31 @@ export class WalletTrackingMonitor {
 
   private async rpc<T>(method: string, params: unknown): Promise<T> {
     const url = `https://mainnet.helius-rpc.com/?api-key=${secrets.HELIUS_API_KEY}`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: method, method, params }),
-    });
-    if (!response.ok) throw new Error(`Helius RPC ${method} yanıtı: ${response.status}`);
+    let response: Response | undefined;
+    for (let attempt = 0; attempt <= RPC_MAX_RETRIES; attempt++) {
+      response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: method, method, params }),
+      });
+      if (response.status !== 429 || attempt === RPC_MAX_RETRIES) break;
+      const retryAfter = Number(response.headers.get("retry-after"));
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1_000, 10_000)
+        : Math.min(1_000 * 2 ** attempt, 8_000);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    if (!response || !response.ok) {
+      if (response?.status === 429) this.backoffUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+      throw new Error(`Helius RPC ${method} yanıtı: ${response?.status}`);
+    }
     const body = await response.json() as { result?: T; error?: { message?: string } };
     if (body.error) throw new Error(`Helius RPC ${method}: ${body.error.message ?? "Bilinmeyen hata"}`);
     return body.result as T;
   }
 
   private async poll() {
-    if (!this.isWatching || this.polling || !this.walletAddress) return;
+    if (!this.isWatching || this.polling || !this.walletAddress || Date.now() < this.backoffUntil) return;
     this.polling = true;
     try {
       const signatures = await this.rpc<Array<{ signature: string }>>("getSignaturesForAddress", [
@@ -280,6 +295,8 @@ export class WalletTrackingMonitor {
       ]);
       if (signatures.length === 0) return;
 
+      // Oldest first; advance the cursor after each loaded transaction so a
+      // rate-limit failure midway does not re-fetch everything next poll.
       let allTransactionsLoaded = true;
       for (const { signature } of signatures.slice().reverse()) {
         if (!this.isWatching) return;
@@ -292,9 +309,8 @@ export class WalletTrackingMonitor {
           continue;
         }
         await this.processTransaction(signature, transaction);
+        if (allTransactionsLoaded) this.lastSeenSignature = signature;
       }
-
-      if (allTransactionsLoaded) this.lastSeenSignature = signatures[0].signature;
     } catch (error) {
       console.error("İzlenen cüzdan işlemleri alınamadı:", error);
     } finally {
