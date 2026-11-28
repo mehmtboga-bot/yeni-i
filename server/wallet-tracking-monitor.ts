@@ -27,6 +27,7 @@ export class WalletTrackingMonitor {
   private pollTimer: NodeJS.Timeout | null = null;
   private expiryTimer: NodeJS.Timeout;
   private polling = false;
+  private backoffUntil = 0;
   private tokens: WalletMintEvent[] = [];
 
   constructor(emit: EventEmitter, slot = 0) {
@@ -259,11 +260,17 @@ export class WalletTrackingMonitor {
 
   private async rpc<T>(method: string, params: unknown): Promise<T> {
     const url = `https://mainnet.helius-rpc.com/?api-key=${secrets.HELIUS_API_KEY}`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: method, method, params }),
-    });
+    let response: Response | undefined;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: method, method, params }),
+      });
+      if (response.status !== 429) break;
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+    if (!response) throw new Error(`Helius RPC ${method}: yanıt yok`);
     if (!response.ok) throw new Error(`Helius RPC ${method} yanıtı: ${response.status}`);
     const body = await response.json() as { result?: T; error?: { message?: string } };
     if (body.error) throw new Error(`Helius RPC ${method}: ${body.error.message ?? "Bilinmeyen hata"}`);
@@ -272,6 +279,7 @@ export class WalletTrackingMonitor {
 
   private async poll() {
     if (!this.isWatching || this.polling || !this.walletAddress) return;
+    if (Date.now() < this.backoffUntil) return;
     this.polling = true;
     try {
       const signatures = await this.rpc<Array<{ signature: string }>>("getSignaturesForAddress", [
@@ -280,22 +288,20 @@ export class WalletTrackingMonitor {
       ]);
       if (signatures.length === 0) return;
 
-      let allTransactionsLoaded = true;
+      // En eskiden yeniye işle; her başarılı işlemde imleci ilerlet.
+      // Bir işlem (ör. 429) başarısız olursa orada dur, sonraki turda oradan devam et.
       for (const { signature } of signatures.slice().reverse()) {
         if (!this.isWatching) return;
         const transaction = await this.rpc<any>("getTransaction", [
           signature,
           { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
         ]);
-        if (!transaction) {
-          allTransactionsLoaded = false;
-          continue;
-        }
+        if (!transaction) break; // henüz indekslenmemiş, sonra tekrar dene
         await this.processTransaction(signature, transaction);
+        this.lastSeenSignature = signature;
       }
-
-      if (allTransactionsLoaded) this.lastSeenSignature = signatures[0].signature;
     } catch (error) {
+      if (String(error).includes("429")) this.backoffUntil = Date.now() + 10_000;
       console.error("İzlenen cüzdan işlemleri alınamadı:", error);
     } finally {
       this.polling = false;

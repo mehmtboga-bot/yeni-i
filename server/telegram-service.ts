@@ -1,5 +1,5 @@
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim().replace(/^bot/i, "");
+const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID?.trim();
 const TELEGRAM_API = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
 
 export async function sendTelegramAlert(message: string): Promise<void> {
@@ -20,7 +20,7 @@ export async function sendTelegramAlert(message: string): Promise<void> {
     });
 
     if (!response.ok) {
-      console.error(`❌ Telegram gönderimi başarısız: ${response.status}`);
+      console.error(`❌ Telegram gönderimi başarısız: ${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}`);
       return;
     }
 
