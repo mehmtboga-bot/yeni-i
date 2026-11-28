@@ -258,23 +258,34 @@ export class WalletTrackingMonitor {
     return { verified: false, message: failureMessage };
   }
 
+  // İzleme (imza listesi + işlem okuma) ücretsiz public RPC'den yapılır; Helius kotası harcanmaz.
+  // Public RPC 429 verirse Helius'a düşer. getAsset (DAS) public RPC'de yok, doğrudan Helius'tur.
   private async rpc<T>(method: string, params: unknown): Promise<T> {
-    const url = `https://mainnet.helius-rpc.com/?api-key=${secrets.HELIUS_API_KEY}`;
-    let response: Response | undefined;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: method, method, params }),
-      });
-      if (response.status !== 429) break;
-      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    const helius = `https://mainnet.helius-rpc.com/?api-key=${secrets.HELIUS_API_KEY}`;
+    const publicUrl = process.env.WALLET_RPC_URL || "https://api.mainnet-beta.solana.com";
+    const usePublic = method === "getSignaturesForAddress" || method === "getTransaction";
+    const urls = usePublic ? [publicUrl, helius] : [helius];
+
+    let lastStatus = 0;
+    for (const url of urls) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: method, method, params }),
+        });
+        lastStatus = response.status;
+        if (response.status === 429) {
+          await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** attempt));
+          continue;
+        }
+        if (!response.ok) throw new Error(`RPC ${method} yanıtı: ${response.status}`);
+        const body = await response.json() as { result?: T; error?: { message?: string } };
+        if (body.error) throw new Error(`RPC ${method}: ${body.error.message ?? "Bilinmeyen hata"}`);
+        return body.result as T;
+      }
     }
-    if (!response) throw new Error(`Helius RPC ${method}: yanıt yok`);
-    if (!response.ok) throw new Error(`Helius RPC ${method} yanıtı: ${response.status}`);
-    const body = await response.json() as { result?: T; error?: { message?: string } };
-    if (body.error) throw new Error(`Helius RPC ${method}: ${body.error.message ?? "Bilinmeyen hata"}`);
-    return body.result as T;
+    throw new Error(`RPC ${method} yanıtı: ${lastStatus}`);
   }
 
   private async poll() {
