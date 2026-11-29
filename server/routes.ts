@@ -527,10 +527,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       walletMonitor.updateAutoBuyStatus(token.mintAddress, status, message);
 
     if (!isCurrentRun()) return;
-    if (!token.solscanVerified) {
-      setStatus("skipped", `Solscan doğrulaması başarısız: ${token.solscanMessage ?? "doğrulanamadı."}`);
-      return;
-    }
+    
     if (!trader.isReady()) {
       setStatus("failed", "Trader cüzdanı hazır değil.");
       return;
