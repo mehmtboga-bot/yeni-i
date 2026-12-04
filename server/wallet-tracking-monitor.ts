@@ -17,6 +17,18 @@ const RATE_LIMIT_COOLDOWN_MS = 30_000;
 const TOKEN_TTL_MS = 4 * 60 * 1_000;
 const TOKEN_EXPIRY_CHECK_MS = 1_000;
 const MAX_TOKENS = 5;
+const FOLLOW_FRESH_MS = 60_000;
+const DEFAULT_TRANSFER_THRESHOLD_USD = 100;
+const STABLE_MINTS = new Set([
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // USDC
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
+]);
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+
+interface WatchedWalletEntry {
+  lastSeen?: string;
+  backfill: boolean;
+}
 
 export class WalletTrackingMonitor {
   private readonly emit: EventEmitter;
@@ -31,9 +43,14 @@ export class WalletTrackingMonitor {
   private polling = false;
   private backoffUntil = 0;
   private tokens: WalletMintEvent[] = [];
+  private readonly followMode: boolean;
+  private transferThresholdUsd = DEFAULT_TRANSFER_THRESHOLD_USD;
+  private watched = new Map<string, WatchedWalletEntry>();
+  private solPrice: { usd: number; at: number } | null = null;
 
   constructor(emit: EventEmitter, slot = 0) {
     this.emit = emit;
+    this.followMode = slot === 1;
     this.configPath = path.join(DATA_DIR, slot === 0 ? "wallet-tracking.json" : `wallet-tracking-${slot + 1}.json`);
     this.loadConfig();
     this.expiryTimer = setInterval(() => this.pruneExpiredTokens(), TOKEN_EXPIRY_CHECK_MS);
@@ -56,7 +73,10 @@ export class WalletTrackingMonitor {
   private loadConfig() {
     try {
       if (!fs.existsSync(this.configPath)) return;
-      const saved = JSON.parse(fs.readFileSync(this.configPath, "utf-8")) as { walletAddress?: unknown };
+      const saved = JSON.parse(fs.readFileSync(this.configPath, "utf-8")) as { walletAddress?: unknown; transferThresholdUsd?: unknown };
+      if (typeof saved.transferThresholdUsd === "number" && saved.transferThresholdUsd > 0) {
+        this.transferThresholdUsd = saved.transferThresholdUsd;
+      }
       if (typeof saved.walletAddress === "string") {
         this.walletAddress = new PublicKey(saved.walletAddress).toBase58();
       }
@@ -67,7 +87,7 @@ export class WalletTrackingMonitor {
 
   private saveConfig() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(this.configPath, JSON.stringify({ walletAddress: this.walletAddress }, null, 2), "utf-8");
+    fs.writeFileSync(this.configPath, JSON.stringify({ walletAddress: this.walletAddress, transferThresholdUsd: this.transferThresholdUsd }, null, 2), "utf-8");
   }
 
   getState(): WalletTrackingState {
@@ -76,6 +96,9 @@ export class WalletTrackingMonitor {
       isWatching: this.isWatching,
       autoBuyRunning: this.autoBuyRunning,
       tokens: this.tokens.map((token) => ({ ...token })),
+      followMode: this.followMode,
+      transferThresholdUsd: this.transferThresholdUsd,
+      watchedWallets: Array.from(this.watched.keys()),
     };
   }
 
@@ -91,8 +114,13 @@ export class WalletTrackingMonitor {
     this.emit("wallet_tracking_state", this.getState());
   }
 
-  saveWalletAddress(address: string) {
+  saveWalletAddress(address: string, thresholdUsd?: unknown) {
     if (this.isWatching) throw new Error("Cüzdan adresini değiştirmek için önce izlemeyi durdurun.");
+    if (thresholdUsd !== undefined && thresholdUsd !== null && thresholdUsd !== "") {
+      const threshold = Number(thresholdUsd);
+      if (!Number.isFinite(threshold) || threshold <= 0) throw new Error("Dolar eşiği 0'dan büyük bir sayı olmalı.");
+      this.transferThresholdUsd = threshold;
+    }
     const trimmed = address.trim();
     if (!trimmed) throw new Error("Cüzdan adresi gerekli.");
     this.walletAddress = new PublicKey(trimmed).toBase58();
@@ -110,6 +138,8 @@ export class WalletTrackingMonitor {
       { limit: 1, commitment: "confirmed" },
     ]);
     this.lastSeenSignature = signatures[0]?.signature;
+    this.watched.clear();
+    this.watched.set(this.walletAddress, { lastSeen: signatures[0]?.signature, backfill: false });
     this.isWatching = true;
     this.pollTimer = setInterval(() => void this.poll(), POLL_INTERVAL_MS);
     this.pollTimer.unref?.();
@@ -119,6 +149,7 @@ export class WalletTrackingMonitor {
 
   stopWatching() {
     this.isWatching = false;
+    this.watched.clear();
     this.setAutoBuyRunning(false);
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = null;
@@ -197,6 +228,7 @@ export class WalletTrackingMonitor {
   private async verifySolscanMint(
     mintAddress: string,
     signature: string,
+    wallet: string = this.walletAddress,
   ): Promise<{ verified: boolean; name?: string; symbol?: string; message: string }> {
     if (!secrets.SOLSCAN_API_KEY) {
   return {
@@ -239,7 +271,7 @@ export class WalletTrackingMonitor {
           }
           if (tokenData.create_tx !== signature) {
             failureMessage = "Solscan oluşturma işlemi Helius işlemiyle eşleşmedi.";
-          } else if (tokenData.creator !== this.walletAddress && tokenData.mint_authority !== this.walletAddress) {
+          } else if (tokenData.creator !== wallet && tokenData.mint_authority !== wallet) {
             failureMessage = "Solscan token yaratıcısını izlenen cüzdanla eşleştiremedi.";
           } else {
             return {
@@ -292,27 +324,9 @@ export class WalletTrackingMonitor {
     if (!this.isWatching || this.polling || !this.walletAddress || Date.now() < this.backoffUntil) return;
     this.polling = true;
     try {
-      const signatures = await this.rpc<Array<{ signature: string }>>("getSignaturesForAddress", [
-        this.walletAddress,
-        { limit: 25, until: this.lastSeenSignature, commitment: "confirmed" },
-      ]);
-      if (signatures.length === 0) return;
-
-      // Oldest first; advance the cursor after each loaded transaction so a
-      // rate-limit failure midway does not re-fetch everything next poll.
-      let allTransactionsLoaded = true;
-      for (const { signature } of signatures.slice().reverse()) {
+      for (const [wallet, entry] of Array.from(this.watched.entries())) {
         if (!this.isWatching) return;
-        const transaction = await this.rpc<any>("getTransaction", [
-          signature,
-          { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
-        ]);
-        if (!transaction) {
-          allTransactionsLoaded = false;
-          continue;
-        }
-        await this.processTransaction(signature, transaction);
-        if (allTransactionsLoaded) this.lastSeenSignature = signature;
+        await this.pollWallet(wallet, entry);
       }
     } catch (error) {
       console.error("İzlenen cüzdan işlemleri alınamadı:", error);
@@ -321,8 +335,104 @@ export class WalletTrackingMonitor {
     }
   }
 
-  private async processTransaction(signature: string, transaction: any) {
+  private async pollWallet(wallet: string, entry: WatchedWalletEntry) {
+    const signatures = await this.rpc<Array<{ signature: string }>>("getSignaturesForAddress", [
+      wallet,
+      { limit: 25, until: entry.lastSeen, commitment: "confirmed" },
+    ]);
+    if (signatures.length === 0) return;
+
+    // Oldest first; advance the cursor after each loaded transaction so a
+    // rate-limit failure midway does not re-fetch everything next poll.
+    let allTransactionsLoaded = true;
+    for (const { signature } of signatures.slice().reverse()) {
+      if (!this.isWatching) return;
+      const transaction = await this.rpc<any>("getTransaction", [
+        signature,
+        { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
+      ]);
+      if (!transaction) {
+        allTransactionsLoaded = false;
+        continue;
+      }
+      await this.processTransaction(signature, transaction, wallet, entry.backfill);
+      if (allTransactionsLoaded) entry.lastSeen = signature;
+    }
+    entry.backfill = false;
+  }
+
+  private async getSolPriceUsd(): Promise<number> {
+    if (this.solPrice && Date.now() - this.solPrice.at < 60_000) return this.solPrice.usd;
+    const attempts: Array<() => Promise<number | undefined>> = [
+      async () => {
+        const r = await fetch(`https://lite-api.jup.ag/price/v3?ids=${WSOL_MINT}`, { signal: AbortSignal.timeout(4_000) });
+        if (!r.ok) return undefined;
+        const body = await r.json() as Record<string, { usdPrice?: number }>;
+        return body[WSOL_MINT]?.usdPrice;
+      },
+      async () => {
+        const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", { signal: AbortSignal.timeout(4_000) });
+        if (!r.ok) return undefined;
+        const body = await r.json() as { solana?: { usd?: number } };
+        return body.solana?.usd;
+      },
+    ];
+    for (const attempt of attempts) {
+      try {
+        const usd = await attempt();
+        if (usd && usd > 0) {
+          this.solPrice = { usd, at: Date.now() };
+          return usd;
+        }
+      } catch { /* sıradaki kaynağı dene */ }
+    }
+    if (this.solPrice) return this.solPrice.usd;
+    throw new Error("SOL fiyatı alınamadı.");
+  }
+
+  /** İzlenen cüzdandan eşik üstü giden transferlerin alıcı cüzdanlarını bulur. */
+  private async findLargeTransfers(wallet: string, transaction: any, instructions: any[]): Promise<string[]> {
+    const accountKeys: any[] = transaction.transaction?.message?.accountKeys ?? [];
+    const keyOf = (key: any) => key?.pubkey?.toString?.() ?? String(key?.pubkey ?? key);
+    const postBalances: any[] = transaction.meta?.postTokenBalances ?? [];
+    const ownerOfTokenAccount = (account: string): string | undefined => {
+      const index = accountKeys.findIndex((key) => keyOf(key) === account);
+      return postBalances.find((balance) => balance.accountIndex === index)?.owner;
+    };
+    const destinations = new Map<string, number>();
+    const add = (destination: string | undefined, usd: number) => {
+      if (!destination || destination === wallet) return;
+      destinations.set(destination, (destinations.get(destination) ?? 0) + usd);
+    };
+    let solLamportsByDestination = new Map<string, number>();
+    for (const instruction of instructions) {
+      const type = instruction.parsed?.type;
+      const info = instruction.parsed?.info;
+      if (!info) continue;
+      if (instruction.program === "system" && (type === "transfer" || type === "transferWithSeed") && info.source === wallet) {
+        solLamportsByDestination.set(info.destination, (solLamportsByDestination.get(info.destination) ?? 0) + Number(info.lamports ?? 0));
+      } else if (
+        (instruction.program === "spl-token" || instruction.program === "spl-token-2022") &&
+        type === "transferChecked" && info.authority === wallet && STABLE_MINTS.has(info.mint)
+      ) {
+        add(ownerOfTokenAccount(info.destination), Number(info.tokenAmount?.uiAmount ?? 0));
+      }
+    }
+    if (solLamportsByDestination.size > 0) {
+      const price = await this.getSolPriceUsd();
+      for (const [destination, lamports] of solLamportsByDestination) add(destination, (lamports / 1e9) * price);
+    }
+    return Array.from(destinations.entries())
+      .filter(([, usd]) => usd >= this.transferThresholdUsd)
+      .map(([destination]) => destination);
+  }
+
+  private async processTransaction(signature: string, transaction: any, wallet: string = this.walletAddress, requireFresh = false) {
     if (transaction.meta?.err) return;
+    const txTimeMs = transaction.blockTime ? transaction.blockTime * 1000 : Date.now();
+    const isFresh = Date.now() - txTimeMs <= FOLLOW_FRESH_MS;
+    // Takip modunda yalnızca son 1 dakikada çıkan tokenler bildirilir.
+    if (requireFresh && !isFresh) return;
     const message = transaction.transaction?.message;
     const instructions = [
       ...(message?.instructions ?? []),
@@ -330,7 +440,7 @@ export class WalletTrackingMonitor {
     ];
     const accountKeys = message?.accountKeys ?? [];
     const walletSigned = accountKeys.some((key: any) =>
-      (key.pubkey?.toString?.() ?? String(key.pubkey ?? key)) === this.walletAddress && key.signer === true,
+      (key.pubkey?.toString?.() ?? String(key.pubkey ?? key)) === wallet && key.signer === true,
     );
     const mintInstructions = instructions.filter((instruction: any) => {
       const type = instruction.parsed?.type;
@@ -339,7 +449,7 @@ export class WalletTrackingMonitor {
         (instruction.program === "spl-token" || instruction.program === "spl-token-2022") &&
         (type === "initializeMint" || type === "initializeMint2") &&
         typeof info?.mint === "string" &&
-        (info.mintAuthority === this.walletAddress || walletSigned)
+        (info.mintAuthority === wallet || walletSigned)
       );
     });
 
@@ -348,7 +458,7 @@ export class WalletTrackingMonitor {
       if (this.tokens.some((token) => token.mintAddress === mintAddress)) continue;
       const [metadata, solscan] = await Promise.all([
         this.getMetadata(mintAddress),
-        this.verifySolscanMint(mintAddress, signature),
+        this.verifySolscanMint(mintAddress, signature, wallet),
       ]);
       const name = solscan.name || metadata.name;
       const symbol = solscan.symbol || metadata.symbol;
@@ -356,7 +466,7 @@ export class WalletTrackingMonitor {
       const unknownSymbol = !symbol || symbol.trim() === "?" || /^unknown$/i.test(symbol.trim());
       if (unknownName || unknownSymbol) {
         console.warn(`Bilinmeyen token atlandı (${mintAddress}).`);
-        return;
+        continue;
       }
       const detectedAt = transaction.blockTime ? transaction.blockTime * 1000 : Date.now();
       const token: WalletMintEvent = {
@@ -364,7 +474,7 @@ export class WalletTrackingMonitor {
         mintAddress,
         name,
         symbol,
-        creator: this.walletAddress,
+        creator: wallet,
         detectedAt,
         expiresAt: Date.now() + TOKEN_TTL_MS,
         jupiterUrl: `https://jup.ag/swap/SOL-${mintAddress}`,
@@ -388,6 +498,23 @@ export class WalletTrackingMonitor {
       }
       this.emit("wallet_mint_detected", { ...token });
       this.emitState();
+    }
+
+    // Takip modu: bu işlemde token çıkmadıysa ve eşik üstü transfer varsa alıcıyı da izle.
+    if (this.followMode && mintInstructions.length === 0 && isFresh) {
+      try {
+        const targets = await this.findLargeTransfers(wallet, transaction, instructions);
+        let added = false;
+        for (const target of targets) {
+          if (this.watched.has(target)) continue;
+          this.watched.set(target, { backfill: true });
+          added = true;
+          console.log(`Cüzdan takibi: ${wallet} -> ${target} eşik üstü transfer, yeni cüzdan izleniyor.`);
+        }
+        if (added) this.emitState();
+      } catch (error) {
+        console.warn("Transfer analizi başarısız:", error);
+      }
     }
   }
 
