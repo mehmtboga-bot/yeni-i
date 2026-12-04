@@ -12,7 +12,7 @@ interface WalletTrackingPanelProps {
   traderReady: boolean;
   openMints: Set<string>;
   errors: string[];
-  onSaveAddress: (slot: number, address: string) => void;
+  onSaveAddress: (slot: number, address: string, thresholdUsd?: number) => void;
   onToggleWatching: (slot: number, enabled: boolean) => void;
   onToggleAutoBuy: (slot: number, enabled: boolean) => void;
   onBuy: (slot: number, token: WalletMintEvent) => void;
@@ -41,6 +41,12 @@ export function WalletTrackingPanel({
   const [addresses, setAddresses] = useState(["", ""]);
   const savedAddress1 = states[0]?.walletAddress ?? "";
   const savedAddress2 = states[1]?.walletAddress ?? "";
+  const savedThreshold2 = states[1]?.transferThresholdUsd ?? 100;
+  const [threshold2, setThreshold2] = useState("100");
+
+  useEffect(() => {
+    setThreshold2(String(savedThreshold2));
+  }, [savedThreshold2]);
 
   useEffect(() => {
     setAddresses([savedAddress1, savedAddress2]);
@@ -83,13 +89,39 @@ export function WalletTrackingPanel({
             />
             <Button
               variant="outline"
-              onClick={() => onSaveAddress(slot, addresses[slot])}
-              disabled={state.isWatching || !addresses[slot].trim()}
+              onClick={() => onSaveAddress(slot, addresses[slot], state.followMode ? Number(threshold2) : undefined)}
+              disabled={state.isWatching || !addresses[slot].trim() || (state.followMode === true && !(Number(threshold2) > 0))}
               data-testid={`button-wallet-save-${slot + 1}`}
             >
               Cüzdanı Kaydet
             </Button>
           </div>
+          {state.followMode && (
+            <div className="space-y-2 pt-2">
+              <Label htmlFor="wallet-follow-threshold">Transfer eşiği (USD)</Label>
+              <Input
+                id="wallet-follow-threshold"
+                type="number"
+                min="1"
+                value={threshold2}
+                onChange={(event) => setThreshold2(event.target.value)}
+                disabled={state.isWatching}
+                className="font-mono sm:w-40"
+                data-testid="input-wallet-follow-threshold"
+              />
+              <p className="text-xs text-muted-foreground">
+                Cüzdan bu tutarın üstünde SOL/USDC/USDT gönderirse alıcı cüzdan da izlenir. Takip edilen cüzdanda son 1 dakikada token çıkmışsa bildirilir, alım açıksa alınır.
+              </p>
+              {state.watchedWallets && state.watchedWallets.length > 1 && (
+                <div className="space-y-1 text-xs text-muted-foreground" data-testid="list-followed-wallets">
+                  <p>İzlenen zincir ({state.watchedWallets.length} cüzdan)</p>
+                  {state.watchedWallets.map((wallet) => (
+                    <code key={wallet} className="block break-all rounded bg-muted p-1 font-mono text-foreground">{wallet}</code>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {errors[slot] && <p className="text-xs text-destructive" data-testid={`text-wallet-error-${slot + 1}`}>{errors[slot]}</p>}
         </div>
 

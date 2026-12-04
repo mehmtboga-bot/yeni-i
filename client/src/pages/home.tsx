@@ -748,8 +748,8 @@ export default function Home() {
               traderReady={traderReady}
               openMints={activeBuyMints}
               errors={walletTrackingErrors}
-              onSaveAddress={(slot, walletAddress) =>
-                sendWalletTrackingMessage("wallet_tracking_save", { slot, walletAddress })
+              onSaveAddress={(slot, walletAddress, thresholdUsd) =>
+                sendWalletTrackingMessage("wallet_tracking_save", { slot, walletAddress, thresholdUsd })
               }
               onToggleWatching={(slot, enabled) =>
                 sendWalletTrackingMessage("wallet_tracking_toggle", { slot, enabled })

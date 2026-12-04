@@ -32,4 +32,7 @@ export interface WalletTrackingState {
   isWatching: boolean;
   autoBuyRunning: boolean;
   tokens: WalletMintEvent[];
+  followMode?: boolean;
+  transferThresholdUsd?: number;
+  watchedWallets?: string[];
 }

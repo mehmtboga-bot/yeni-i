@@ -157,7 +157,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/wallet-tracking/address", (req, res) => {
     try {
       const slot = req.body?.slot ?? 0;
-      getWalletMonitor(slot).saveWalletAddress(String(req.body?.walletAddress ?? ""));
+      getWalletMonitor(slot).saveWalletAddress(String(req.body?.walletAddress ?? ""), req.body?.thresholdUsd);
       res.json(walletState(slot));
     } catch (error) {
       res.status(400).json({
@@ -771,7 +771,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         } else if (message.type === "wallet_tracking_save") {
           const slot = message.data?.slot ?? 0;
           try {
-            getWalletMonitor(slot).saveWalletAddress(message.data?.walletAddress ?? "");
+            getWalletMonitor(slot).saveWalletAddress(message.data?.walletAddress ?? "", message.data?.thresholdUsd);
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
             ws.send(JSON.stringify({ type: "wallet_tracking_error", data: { slot: Number(slot), message: reason } }));
