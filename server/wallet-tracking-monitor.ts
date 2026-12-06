@@ -405,17 +405,43 @@ export class WalletTrackingMonitor {
       destinations.set(destination, (destinations.get(destination) ?? 0) + usd);
     };
     let solLamportsByDestination = new Map<string, number>();
+    // SOL, geçici bir WSOL hesabına konup closeAccount ile asıl alıcıya açılabiliyor.
+    const closedTo = new Map<string, string>();
+    for (const instruction of instructions) {
+      if (
+        (instruction.program === "spl-token" || instruction.program === "spl-token-2022") &&
+        instruction.parsed?.type === "closeAccount" && instruction.parsed.info?.destination
+      ) {
+        closedTo.set(instruction.parsed.info.account, instruction.parsed.info.destination);
+      }
+    }
+    const resolveDestination = (destination: string): string => {
+      const seen = new Set<string>();
+      while (closedTo.has(destination) && !seen.has(destination)) {
+        seen.add(destination);
+        destination = closedTo.get(destination)!;
+      }
+      return destination;
+    };
     for (const instruction of instructions) {
       const type = instruction.parsed?.type;
       const info = instruction.parsed?.info;
       if (!info) continue;
       if (instruction.program === "system" && (type === "transfer" || type === "transferWithSeed") && info.source === wallet) {
-        solLamportsByDestination.set(info.destination, (solLamportsByDestination.get(info.destination) ?? 0) + Number(info.lamports ?? 0));
+        const destination = resolveDestination(info.destination);
+        solLamportsByDestination.set(destination, (solLamportsByDestination.get(destination) ?? 0) + Number(info.lamports ?? 0));
       } else if (
         (instruction.program === "spl-token" || instruction.program === "spl-token-2022") &&
-        type === "transferChecked" && info.authority === wallet && STABLE_MINTS.has(info.mint)
+        type === "transferChecked" && info.authority === wallet && (STABLE_MINTS.has(info.mint) || info.mint === WSOL_MINT)
       ) {
-        add(ownerOfTokenAccount(info.destination), Number(info.tokenAmount?.uiAmount ?? 0));
+        const amount = Number(info.tokenAmount?.uiAmount ?? 0);
+        const owner = ownerOfTokenAccount(info.destination);
+        if (info.mint === WSOL_MINT) {
+          const lamports = Math.round(amount * 1e9);
+          if (owner) solLamportsByDestination.set(owner, (solLamportsByDestination.get(owner) ?? 0) + lamports);
+        } else {
+          add(owner, amount);
+        }
       }
     }
     if (solLamportsByDestination.size > 0) {
