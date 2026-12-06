@@ -18,6 +18,7 @@ const TOKEN_TTL_MS = 4 * 60 * 1_000;
 const TOKEN_EXPIRY_CHECK_MS = 1_000;
 const MAX_TOKENS = 5;
 const FOLLOW_FRESH_MS = 60_000;
+const FOLLOW_CONFIRM_DELAY_MS = 2_000;
 const DEFAULT_TRANSFER_THRESHOLD_USD = 100;
 const STABLE_MINTS = new Set([
   "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // USDC
@@ -47,6 +48,7 @@ export class WalletTrackingMonitor {
   private transferThresholdUsd = DEFAULT_TRANSFER_THRESHOLD_USD;
   private watched = new Map<string, WatchedWalletEntry>();
   private solPrice: { usd: number; at: number } | null = null;
+  private pendingConfirm = new Set<string>();
 
   constructor(emit: EventEmitter, slot = 0) {
     this.emit = emit;
@@ -150,6 +152,7 @@ export class WalletTrackingMonitor {
   stopWatching() {
     this.isWatching = false;
     this.watched.clear();
+    this.pendingConfirm.clear();
     this.setAutoBuyRunning(false);
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = null;
@@ -450,6 +453,7 @@ export class WalletTrackingMonitor {
     }
     return Array.from(destinations.entries())
       .filter(([, usd]) => usd >= this.transferThresholdUsd)
+      .sort((left, right) => right[1] - left[1])
       .map(([destination]) => destination);
   }
 
@@ -526,22 +530,68 @@ export class WalletTrackingMonitor {
       this.emitState();
     }
 
-    // Takip modu: bu işlemde token çıkmadıysa ve eşik üstü transfer varsa alıcıyı da izle.
-    if (this.followMode && mintInstructions.length === 0 && isFresh) {
+    // Takip modu: bu işlemde token çıkmadıysa ve eşik üstü transfer varsa 2 sn sonra
+    // cüzdanın en son eşik üstü transferini doğrulayıp onun alıcısını izle.
+    if (this.followMode && mintInstructions.length === 0 && isFresh && !this.pendingConfirm.has(wallet)) {
       try {
         const targets = await this.findLargeTransfers(wallet, transaction, instructions);
-        let added = false;
-        for (const target of targets) {
-          if (this.watched.has(target)) continue;
-          this.watched.set(target, { backfill: true });
-          added = true;
-          console.log(`Cüzdan takibi: ${wallet} -> ${target} eşik üstü transfer, yeni cüzdan izleniyor.`);
+        if (targets.length > 0) {
+          this.pendingConfirm.add(wallet);
+          const timer = setTimeout(() => void this.confirmLatestTransfer(wallet, signature, targets[0]), FOLLOW_CONFIRM_DELAY_MS);
+          timer.unref?.();
         }
-        if (added) this.emitState();
       } catch (error) {
         console.warn("Transfer analizi başarısız:", error);
       }
     }
+  }
+
+  private followWallet(from: string, target: string) {
+    if (this.watched.has(target)) return;
+    this.watched.set(target, { backfill: true });
+    console.log(`Cüzdan takibi: ${from} -> ${target} eşik üstü transfer, yeni cüzdan izleniyor.`);
+    this.emitState();
+  }
+
+  /** Aynı anda birden çok transfer olabilir: en son eşik üstü transferin alıcısını baz alır. */
+  private async confirmLatestTransfer(wallet: string, detectedSignature: string, detectedTarget: string) {
+    let target = detectedTarget;
+    try {
+      if (!this.isWatching) return;
+      const signatures = await this.rpc<Array<{ signature: string; err?: unknown }>>("getSignaturesForAddress", [
+        wallet,
+        { limit: 5, commitment: "confirmed" },
+      ]);
+      // En yeni önce. Tespit edilen işleme gelinceye kadar daha yeni bir eşik üstü transfer var mı?
+      for (const { signature, err } of signatures) {
+        if (signature === detectedSignature) break;
+        if (err) continue;
+        const transaction = await this.rpc<any>("getTransaction", [
+          signature,
+          { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
+        ]);
+        if (!transaction || transaction.meta?.err) continue;
+        const instructions = [
+          ...(transaction.transaction?.message?.instructions ?? []),
+          ...(transaction.meta?.innerInstructions ?? []).flatMap((item: any) => item.instructions ?? []),
+        ];
+        const isMint = instructions.some((instruction: any) =>
+          (instruction.program === "spl-token" || instruction.program === "spl-token-2022") &&
+          (instruction.parsed?.type === "initializeMint" || instruction.parsed?.type === "initializeMint2"),
+        );
+        if (isMint) continue;
+        const targets = await this.findLargeTransfers(wallet, transaction, instructions);
+        if (targets.length > 0) {
+          target = targets[0];
+          break;
+        }
+      }
+    } catch (error) {
+      console.warn("Son transfer doğrulaması başarısız, ilk tespit kullanılıyor:", error);
+    } finally {
+      this.pendingConfirm.delete(wallet);
+    }
+    if (this.isWatching) this.followWallet(wallet, target);
   }
 
   private async getMetadata(mintAddress: string): Promise<{ name: string; symbol: string }> {
