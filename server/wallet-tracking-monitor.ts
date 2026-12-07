@@ -52,7 +52,7 @@ export class WalletTrackingMonitor {
 
   constructor(emit: EventEmitter, slot = 0) {
     this.emit = emit;
-    this.followMode = slot === 1;
+    this.followMode = true; // her iki cüzdan alanı da transfer zincirini takip eder
     this.configPath = path.join(DATA_DIR, slot === 0 ? "wallet-tracking.json" : `wallet-tracking-${slot + 1}.json`);
     this.loadConfig();
     this.expiryTimer = setInterval(() => this.pruneExpiredTokens(), TOKEN_EXPIRY_CHECK_MS);
