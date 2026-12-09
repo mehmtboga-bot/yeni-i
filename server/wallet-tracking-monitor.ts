@@ -17,6 +17,14 @@ const RATE_LIMIT_COOLDOWN_MS = 30_000;
 const TOKEN_TTL_MS = 4 * 60 * 1_000;
 const TOKEN_EXPIRY_CHECK_MS = 1_000;
 const MAX_TOKENS = 5;
+const WAIT_MODE_MAX_TOKENS = 4;
+const DEFAULT_WAIT_MINUTES = 20;
+const LIQUIDITY_CHECK_MS = 20_000;
+const RUG_DROP_RATIO = 0.2;
+const STALE_AFTER_MATURITY_MS = 2 * 60_000;
+const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
+
+type LiquidityCheck = { kind: "ok"; usd: number } | { kind: "none" } | { kind: "error" };
 const FOLLOW_FRESH_MS = 60_000;
 const FOLLOW_CONFIRM_DELAY_MS = 2_000;
 const DEFAULT_TRANSFER_THRESHOLD_USD = 100;
@@ -49,13 +57,22 @@ export class WalletTrackingMonitor {
   private watched = new Map<string, WatchedWalletEntry>();
   private solPrice: { usd: number; at: number } | null = null;
   private pendingConfirm = new Set<string>();
+  private readonly waitMode: boolean;
+  private waitMinutes = DEFAULT_WAIT_MINUTES;
+  private nextLiquidityCheck = new Map<string, number>();
+  private checkingLiquidity = new Set<string>();
 
   constructor(emit: EventEmitter, slot = 0) {
     this.emit = emit;
-    this.followMode = true; // her iki cüzdan alanı da transfer zincirini takip eder
+    // Cüzdan 1: tek cüzdan + 20 dk bekleme modu. Cüzdan 2: transfer zinciri takibi.
+    this.waitMode = slot === 0;
+    this.followMode = slot !== 0;
     this.configPath = path.join(DATA_DIR, slot === 0 ? "wallet-tracking.json" : `wallet-tracking-${slot + 1}.json`);
     this.loadConfig();
-    this.expiryTimer = setInterval(() => this.pruneExpiredTokens(), TOKEN_EXPIRY_CHECK_MS);
+    this.expiryTimer = setInterval(() => {
+      this.pruneExpiredTokens();
+      this.tickWaitMode();
+    }, TOKEN_EXPIRY_CHECK_MS);
     this.expiryTimer.unref?.();
   }
 
@@ -75,7 +92,18 @@ export class WalletTrackingMonitor {
   private loadConfig() {
     try {
       if (!fs.existsSync(this.configPath)) return;
-      const saved = JSON.parse(fs.readFileSync(this.configPath, "utf-8")) as { walletAddress?: unknown; transferThresholdUsd?: unknown };
+      const saved = JSON.parse(fs.readFileSync(this.configPath, "utf-8")) as {
+        walletAddress?: unknown;
+        transferThresholdUsd?: unknown;
+        waitMinutes?: unknown;
+        tokens?: unknown;
+      };
+      if (typeof saved.waitMinutes === "number" && saved.waitMinutes >= 1) this.waitMinutes = saved.waitMinutes;
+      if (this.waitMode && Array.isArray(saved.tokens)) {
+        this.tokens = (saved.tokens as WalletMintEvent[])
+          .filter((token) => typeof token?.mintAddress === "string")
+          .slice(0, WAIT_MODE_MAX_TOKENS);
+      }
       if (typeof saved.transferThresholdUsd === "number" && saved.transferThresholdUsd > 0) {
         this.transferThresholdUsd = saved.transferThresholdUsd;
       }
@@ -89,7 +117,12 @@ export class WalletTrackingMonitor {
 
   private saveConfig() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(this.configPath, JSON.stringify({ walletAddress: this.walletAddress, transferThresholdUsd: this.transferThresholdUsd }, null, 2), "utf-8");
+    fs.writeFileSync(this.configPath, JSON.stringify({
+      walletAddress: this.walletAddress,
+      transferThresholdUsd: this.transferThresholdUsd,
+      waitMinutes: this.waitMinutes,
+      tokens: this.waitMode ? this.tokens : undefined,
+    }, null, 2), "utf-8");
   }
 
   getState(): WalletTrackingState {
@@ -99,6 +132,8 @@ export class WalletTrackingMonitor {
       autoBuyRunning: this.autoBuyRunning,
       tokens: this.tokens.map((token) => ({ ...token })),
       followMode: this.followMode,
+      waitMode: this.waitMode,
+      waitMinutes: this.waitMinutes,
       transferThresholdUsd: this.transferThresholdUsd,
       watchedWallets: Array.from(this.watched.keys()),
     };
@@ -113,11 +148,21 @@ export class WalletTrackingMonitor {
   }
 
   private emitState() {
+    if (this.waitMode) {
+      try { this.saveConfig(); } catch (error) { console.warn("Cüzdan takibi durumu kaydedilemedi:", error); }
+    }
     this.emit("wallet_tracking_state", this.getState());
   }
 
-  saveWalletAddress(address: string, thresholdUsd?: unknown) {
+  saveWalletAddress(address: string, thresholdUsd?: unknown, waitMinutes?: unknown) {
     if (this.isWatching) throw new Error("Cüzdan adresini değiştirmek için önce izlemeyi durdurun.");
+    if (waitMinutes !== undefined && waitMinutes !== null && waitMinutes !== "") {
+      const minutes = Number(waitMinutes);
+      if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1_440) {
+        throw new Error("Bekleme süresi 1 ile 1440 dakika arasında olmalı.");
+      }
+      this.waitMinutes = minutes;
+    }
     if (thresholdUsd !== undefined && thresholdUsd !== null && thresholdUsd !== "") {
       const threshold = Number(thresholdUsd);
       if (!Number.isFinite(threshold) || threshold <= 0) throw new Error("Dolar eşiği 0'dan büyük bir sayı olmalı.");
@@ -506,28 +551,40 @@ export class WalletTrackingMonitor {
         symbol,
         creator: wallet,
         detectedAt,
-        expiresAt: Date.now() + TOKEN_TTL_MS,
+        expiresAt: this.waitMode ? NEVER_EXPIRES : Date.now() + TOKEN_TTL_MS,
         jupiterUrl: `https://jup.ag/swap/SOL-${mintAddress}`,
         dexscreenerUrl: `https://dexscreener.com/solana/${mintAddress}`,
         pumpfunUrl: `https://pump.fun/${mintAddress}`,
         solscanVerified: solscan.verified,
         solscanMessage: solscan.message,
-        autoBuyStatus: this.autoBuyRunning
-          ? solscan.verified ? "waiting" : "skipped"
-          : "watch_only",
-        autoBuyMessage: this.autoBuyRunning && !solscan.verified
-          ? `Solscan doğrulaması başarısız: ${solscan.message}`
-          : undefined,
+        autoBuyStatus: this.waitMode
+          ? "watch_only"
+          : this.autoBuyRunning
+            ? solscan.verified ? "waiting" : "skipped"
+            : "watch_only",
+        autoBuyMessage: this.waitMode
+          ? `${this.waitMinutes} dk bekleniyor; süre dolunca alım denenir.`
+          : this.autoBuyRunning && !solscan.verified
+            ? `Solscan doğrulaması başarısız: ${solscan.message}`
+            : undefined,
+        ...(this.waitMode ? {
+          trackingStatus: "tracking" as const,
+          trackingMessage: "Likidite 20 saniyede bir kontrol ediliyor.",
+          waitUntil: detectedAt + this.waitMinutes * 60_000,
+        } : {}),
       };
       this.tokens.unshift(token);
-      if (this.tokens.length > MAX_TOKENS) this.tokens.length = MAX_TOKENS;
+      const maxTokens = this.waitMode ? WAIT_MODE_MAX_TOKENS : MAX_TOKENS;
+      if (this.tokens.length > maxTokens) this.tokens.length = maxTokens;
       try {
         token.liquidityUsd = await this.refreshLiquidity(mintAddress);
       } catch (error) {
         console.warn(`Likidite bilgisi alınamadı (${mintAddress}):`, error);
       }
+      if (this.waitMode && token.liquidityUsd) token.peakLiquidityUsd = token.liquidityUsd;
       this.emit("wallet_mint_detected", { ...token });
       this.emitState();
+      if (this.waitMode) void this.closeOlderTokens(mintAddress);
     }
 
     // Takip modu: bu işlemde token çıkmadıysa ve eşik üstü transfer varsa 2 sn sonra
@@ -543,6 +600,135 @@ export class WalletTrackingMonitor {
       } catch (error) {
         console.warn("Transfer analizi başarısız:", error);
       }
+    }
+  }
+
+  private async checkLiquidity(mintAddress: string): Promise<LiquidityCheck> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4_000);
+    try {
+      const response = await fetch(
+        `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(mintAddress)}`,
+        { signal: controller.signal },
+      );
+      if (!response.ok) return { kind: "error" };
+      const result = await response.json() as { pairs?: Array<{ chainId?: string; liquidity?: { usd?: number } }> | null };
+      const pairs = (result.pairs ?? []).filter((pair) => pair.chainId === "solana");
+      if (pairs.length === 0) return { kind: "none" };
+      return { kind: "ok", usd: pairs.reduce((max, pair) => Math.max(max, pair.liquidity?.usd ?? 0), 0) };
+    } catch {
+      return { kind: "error" };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private formatUsd(value: number) {
+    return `$${Math.round(value).toLocaleString("en-US")}`;
+  }
+
+  private isLiquidityHealthy(token: WalletMintEvent, usd: number) {
+    const peak = token.peakLiquidityUsd ?? 0;
+    return usd > 0 && (peak === 0 || usd >= peak * RUG_DROP_RATIO);
+  }
+
+  private markClosed(token: WalletMintEvent, status: "rugged" | "replaced", message: string) {
+    token.trackingStatus = status;
+    token.trackingMessage = message;
+    token.autoBuyStatus = "skipped";
+    token.autoBuyMessage = "Takip bırakıldı; alım yapılmayacak.";
+    this.nextLiquidityCheck.delete(token.mintAddress);
+    this.emit("wallet_mint_updated", { ...token });
+  }
+
+  /** Cüzdan yeni token çıkardı: hâlâ izlenen eski tokenlere son bir likidite kontrolü yapar. */
+  private async closeOlderTokens(newMint: string) {
+    const olderTokens = this.tokens.filter(
+      (token) => token.mintAddress !== newMint && token.trackingStatus === "tracking",
+    );
+    for (const token of olderTokens) {
+      const result = await this.checkLiquidity(token.mintAddress);
+      if (token.trackingStatus !== "tracking") continue;
+      if (result.kind === "ok") {
+        token.liquidityUsd = result.usd;
+        token.peakLiquidityUsd = Math.max(token.peakLiquidityUsd ?? 0, result.usd);
+        if (this.isLiquidityHealthy(token, result.usd)) {
+          this.emit("wallet_mint_updated", { ...token });
+          continue;
+        }
+        this.markClosed(token, "replaced", `Cüzdan yeni token çıkardı; likidite ${this.formatUsd(result.usd)} (rug kabul edildi).`);
+      } else {
+        this.markClosed(token, "replaced", "Cüzdan yeni token çıkardı; likidite verisi yok (rug kabul edildi).");
+      }
+    }
+    this.emitState();
+  }
+
+  private tickWaitMode() {
+    if (!this.waitMode || !this.isWatching) return;
+    const now = Date.now();
+    let changed = false;
+    for (const token of this.tokens) {
+      if (token.trackingStatus !== "tracking") continue;
+      if (now >= (token.waitUntil ?? 0)) {
+        this.matureToken(token, now);
+        changed = true;
+        continue;
+      }
+      if (this.checkingLiquidity.has(token.mintAddress) || now < (this.nextLiquidityCheck.get(token.mintAddress) ?? 0)) continue;
+      this.nextLiquidityCheck.set(token.mintAddress, now + LIQUIDITY_CHECK_MS);
+      void this.runLiquidityCheck(token.mintAddress);
+    }
+    if (changed) this.emitState();
+  }
+
+  private async runLiquidityCheck(mintAddress: string) {
+    this.checkingLiquidity.add(mintAddress);
+    try {
+      const result = await this.checkLiquidity(mintAddress);
+      const token = this.tokens.find((item) => item.mintAddress === mintAddress);
+      // API hatası veya veri yokluğu rug sayılmaz; yalnızca gelen veri likiditenin çekildiğini gösterirse.
+      if (!token || token.trackingStatus !== "tracking" || result.kind !== "ok") return;
+      token.liquidityUsd = result.usd;
+      token.peakLiquidityUsd = Math.max(token.peakLiquidityUsd ?? 0, result.usd);
+      if (!this.isLiquidityHealthy(token, result.usd) && (token.peakLiquidityUsd ?? 0) > 0) {
+        this.markClosed(
+          token,
+          "rugged",
+          `Likidite çekildi (${this.formatUsd(token.peakLiquidityUsd ?? 0)} → ${this.formatUsd(result.usd)}); takip bırakıldı.`,
+        );
+        this.emitState();
+      } else {
+        this.emit("wallet_mint_updated", { ...token });
+      }
+    } finally {
+      this.checkingLiquidity.delete(mintAddress);
+    }
+  }
+
+  private matureToken(token: WalletMintEvent, now: number) {
+    this.nextLiquidityCheck.delete(token.mintAddress);
+    if (now - (token.waitUntil ?? now) > STALE_AFTER_MATURITY_MS) {
+      token.trackingStatus = "stale";
+      token.trackingMessage = "Süre doldu ama izleme kapalıydı; alım yapılmadı.";
+      token.autoBuyStatus = "skipped";
+      token.autoBuyMessage = token.trackingMessage;
+      this.emit("wallet_mint_updated", { ...token });
+      return;
+    }
+    token.trackingStatus = "matured";
+    token.trackingMessage = `${this.waitMinutes} dk doldu, rug görülmedi.`;
+    if (!this.autoBuyRunning) {
+      token.autoBuyMessage = "Süre doldu; otomatik alım kapalı.";
+      this.emit("wallet_mint_updated", { ...token });
+    } else if (!token.solscanVerified) {
+      token.autoBuyStatus = "skipped";
+      token.autoBuyMessage = `Solscan doğrulaması başarısız: ${token.solscanMessage ?? ""}`;
+      this.emit("wallet_mint_updated", { ...token });
+    } else {
+      token.autoBuyStatus = "waiting";
+      token.autoBuyMessage = "Süre doldu; alım deneniyor.";
+      this.emit("wallet_mint_matured", { ...token });
     }
   }
 

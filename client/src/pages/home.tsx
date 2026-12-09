@@ -748,8 +748,11 @@ export default function Home() {
               traderReady={traderReady}
               openMints={activeBuyMints}
               errors={walletTrackingErrors}
-              onSaveAddress={(slot, walletAddress, thresholdUsd) =>
-                sendWalletTrackingMessage("wallet_tracking_save", { slot, walletAddress, thresholdUsd })
+              onSaveAddress={(slot, walletAddress, thresholdUsd, waitMinutes) =>
+                sendWalletTrackingMessage("wallet_tracking_save", { slot, walletAddress, thresholdUsd, waitMinutes })
+              }
+              onRemoveToken={(slot, mintAddress) =>
+                sendWalletTrackingMessage("wallet_token_remove", { slot, mintAddress })
               }
               onToggleWatching={(slot, enabled) =>
                 sendWalletTrackingMessage("wallet_tracking_toggle", { slot, enabled })
