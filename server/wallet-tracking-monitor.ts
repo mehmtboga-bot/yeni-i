@@ -20,7 +20,7 @@ const MAX_TOKENS = 5;
 const WAIT_MODE_MAX_TOKENS = 4;
 const DEFAULT_WAIT_MINUTES = 20;
 const LIQUIDITY_CHECK_MS = 20_000;
-const RUG_DROP_RATIO = 0.2;
+const MIN_LIQUIDITY_USD = 1_000;
 const STALE_AFTER_MATURITY_MS = 2 * 60_000;
 const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
 
@@ -628,9 +628,8 @@ export class WalletTrackingMonitor {
   }
 
   private isLiquidityHealthy(token: WalletMintEvent, usd: number) {
-    const peak = token.peakLiquidityUsd ?? 0;
-    return usd > 0 && (peak === 0 || usd >= peak * RUG_DROP_RATIO);
-  }
+  return usd >= MIN_LIQUIDITY_USD;
+}
 
   private markClosed(token: WalletMintEvent, status: "rugged" | "replaced", message: string) {
     token.trackingStatus = status;
