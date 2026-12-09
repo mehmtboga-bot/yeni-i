@@ -9,6 +9,13 @@ export type WalletMintBuyStatus =
   | "skipped"
   | "failed";
 
+export type WalletMintTrackingStatus =
+  | "tracking"
+  | "rugged"
+  | "replaced"
+  | "matured"
+  | "stale";
+
 export interface WalletMintEvent {
   id: string;
   mintAddress: string;
@@ -25,6 +32,10 @@ export interface WalletMintEvent {
   solscanMessage?: string;
   autoBuyStatus: WalletMintBuyStatus;
   autoBuyMessage?: string;
+  trackingStatus?: WalletMintTrackingStatus;
+  trackingMessage?: string;
+  waitUntil?: number;
+  peakLiquidityUsd?: number;
 }
 
 export interface WalletTrackingState {
@@ -33,6 +44,8 @@ export interface WalletTrackingState {
   autoBuyRunning: boolean;
   tokens: WalletMintEvent[];
   followMode?: boolean;
+  waitMode?: boolean;
+  waitMinutes?: number;
   transferThresholdUsd?: number;
   watchedWallets?: string[];
 }

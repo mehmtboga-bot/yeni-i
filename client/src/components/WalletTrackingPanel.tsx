@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, Eye, EyeOff, Play, Square, Trash2, Wallet, Zap } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, Play, Square, Trash2, Wallet, X, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -12,11 +12,25 @@ interface WalletTrackingPanelProps {
   traderReady: boolean;
   openMints: Set<string>;
   errors: string[];
-  onSaveAddress: (slot: number, address: string, thresholdUsd?: number) => void;
+  onSaveAddress: (slot: number, address: string, thresholdUsd?: number, waitMinutes?: number) => void;
+  onRemoveToken: (slot: number, mintAddress: string) => void;
   onToggleWatching: (slot: number, enabled: boolean) => void;
   onToggleAutoBuy: (slot: number, enabled: boolean) => void;
   onBuy: (slot: number, token: WalletMintEvent) => void;
   onClear: (slot: number) => void;
+}
+
+const trackingLabel: Record<NonNullable<WalletMintEvent["trackingStatus"]>, string> = {
+  tracking: "Bekleniyor",
+  rugged: "Rug (likidite çekildi)",
+  replaced: "Yeni token çıktı, kapatıldı",
+  matured: "Süre doldu",
+  stale: "Süre doldu (izleme kapalıydı)",
+};
+
+function formatRemaining(ms: number) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
 const buyStatusLabel: Record<WalletMintEvent["autoBuyStatus"], string> = {
@@ -33,6 +47,7 @@ export function WalletTrackingPanel({
   openMints,
   errors,
   onSaveAddress,
+  onRemoveToken,
   onToggleWatching,
   onToggleAutoBuy,
   onBuy,
@@ -44,6 +59,18 @@ export function WalletTrackingPanel({
   const savedThreshold1 = states[0]?.transferThresholdUsd ?? 100;
   const savedThreshold2 = states[1]?.transferThresholdUsd ?? 100;
   const [thresholds, setThresholds] = useState(["100", "100"]);
+  const savedWait = states[0]?.waitMinutes ?? 20;
+  const [waitMinutes, setWaitMinutes] = useState("20");
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    setWaitMinutes(String(savedWait));
+  }, [savedWait]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     setThresholds([String(savedThreshold1), String(savedThreshold2)]);
@@ -90,13 +117,33 @@ export function WalletTrackingPanel({
             />
             <Button
               variant="outline"
-              onClick={() => onSaveAddress(slot, addresses[slot], state.followMode ? Number(thresholds[slot]) : undefined)}
-              disabled={state.isWatching || !addresses[slot].trim() || (state.followMode === true && !(Number(thresholds[slot]) > 0))}
+              onClick={() => onSaveAddress(slot, addresses[slot], state.followMode ? Number(thresholds[slot]) : undefined, state.waitMode ? Number(waitMinutes) : undefined)}
+              disabled={state.isWatching || !addresses[slot].trim() || (state.followMode === true && !(Number(thresholds[slot]) > 0)) || (state.waitMode === true && !(Number(waitMinutes) >= 1))}
               data-testid={`button-wallet-save-${slot + 1}`}
             >
               Cüzdanı Kaydet
             </Button>
           </div>
+          {state.waitMode && (
+            <div className="space-y-2 pt-2">
+              <Label htmlFor="wallet-wait-minutes">Bekleme süresi (dakika)</Label>
+              <Input
+                id="wallet-wait-minutes"
+                type="number"
+                min="1"
+                max="1440"
+                value={waitMinutes}
+                onChange={(event) => setWaitMinutes(event.target.value)}
+                disabled={state.isWatching}
+                className="font-mono sm:w-40"
+                data-testid="input-wallet-wait-minutes"
+              />
+              <p className="text-xs text-muted-foreground">
+                Cüzdan token çıkarınca likidite 20 saniyede bir kontrol edilir. Likidite çekilirse veya cüzdan yeni token çıkarıp eskisi rug görünürse takip bırakılır.
+                Süre rug olmadan dolarsa, otomatik alım açıksa token alınır. Veri alınamaması tek başına rug sayılmaz.
+              </p>
+            </div>
+          )}
           {state.followMode && (
             <div className="space-y-2 pt-2">
               <Label htmlFor={`wallet-follow-threshold-${slot + 1}`}>Transfer eşiği (USD)</Label>
@@ -175,7 +222,7 @@ export function WalletTrackingPanel({
       <div className="flex items-center justify-between">
         <h3 className="font-semibold">İzlenen cüzdandan yeni tokenler</h3>
         <div className="flex items-center gap-2">
-          <Badge variant="outline">{state.tokens.length}/5</Badge>
+          <Badge variant="outline">{state.tokens.length}/{state.waitMode ? 4 : 5}</Badge>
           <Button
             size="sm"
             variant="outline"
@@ -204,10 +251,31 @@ export function WalletTrackingPanel({
                     <h4 className="truncate font-semibold">{token.name}</h4>
                     <p className="text-sm text-muted-foreground">{token.symbol}</p>
                   </div>
-                  <Badge variant={token.autoBuyStatus === "bought" ? "default" : "secondary"}>
-                    {buyStatusLabel[token.autoBuyStatus]}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={token.autoBuyStatus === "bought" ? "default" : "secondary"}>
+                      {buyStatusLabel[token.autoBuyStatus]}
+                    </Badge>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-7 w-7"
+                      onClick={() => onRemoveToken(slot, token.mintAddress)}
+                      title="Listeden sil"
+                      data-testid={`button-remove-wallet-mint-${slot + 1}-${token.mintAddress}`}
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
+                {token.trackingStatus && (
+                  <div className="space-y-1 text-xs">
+                    <Badge variant={token.trackingStatus === "tracking" || token.trackingStatus === "matured" ? "default" : "destructive"}>
+                      {trackingLabel[token.trackingStatus]}
+                      {token.trackingStatus === "tracking" && token.waitUntil ? ` · ${formatRemaining(token.waitUntil - now)}` : ""}
+                    </Badge>
+                    {token.trackingMessage && <p className="text-muted-foreground">{token.trackingMessage}</p>}
+                  </div>
+                )}
                 <div className="space-y-1 text-xs text-muted-foreground">
                   <p>Mint adresi</p>
                   <code className="block break-all rounded bg-muted p-2 font-mono text-foreground">

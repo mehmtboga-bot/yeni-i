@@ -119,12 +119,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
           type: event,
           data: walletTrackingMonitors.map((walletMonitor) => walletMonitor.getState()),
         });
+      } else if (event === "wallet_mint_matured") {
+        // 20 dk bekleme doldu: bu noktada alım akışı başlar.
+        const token = data as WalletMintEvent;
+        broadcastToClients({ type: "wallet_mint_updated", data: { slot, token } });
+        if (monitor.getState().autoBuyRunning && autoBuyWatchedWalletMint) {
+          const generation = monitor.getAutoBuyGeneration();
+          void autoBuyWatchedWalletMint(token, generation, slot).catch((error) => {
+            console.error(`İzlenen cüzdan ${slot + 1} tokeni alım akışı başarısız:`, error);
+          });
+        }
       } else if (event === "wallet_mint_detected" || event === "wallet_mint_updated") {
         const token = data as WalletMintEvent;
         if (event === "wallet_mint_detected") trimWalletMintCards();
         if (event === "wallet_mint_detected") void sendWalletMintAlert(slot, token);
         broadcastToClients({ type: event, data: { slot, token } });
-        if (event === "wallet_mint_detected" && monitor.getState().autoBuyRunning && autoBuyWatchedWalletMint) {
+        if (
+          (event === "wallet_mint_detected" && !monitor.getState().waitMode) &&
+          monitor.getState().autoBuyRunning && autoBuyWatchedWalletMint
+        ) {
           const generation = monitor.getAutoBuyGeneration();
           void autoBuyWatchedWalletMint(token, generation, slot).catch((error) => {
             console.error(`İzlenen cüzdan ${slot + 1} tokeni alım akışı başarısız:`, error);
@@ -157,7 +170,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/wallet-tracking/address", (req, res) => {
     try {
       const slot = req.body?.slot ?? 0;
-      getWalletMonitor(slot).saveWalletAddress(String(req.body?.walletAddress ?? ""), req.body?.thresholdUsd);
+      getWalletMonitor(slot).saveWalletAddress(String(req.body?.walletAddress ?? ""), req.body?.thresholdUsd, req.body?.waitMinutes);
       res.json(walletState(slot));
     } catch (error) {
       res.status(400).json({
@@ -771,7 +784,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         } else if (message.type === "wallet_tracking_save") {
           const slot = message.data?.slot ?? 0;
           try {
-            getWalletMonitor(slot).saveWalletAddress(message.data?.walletAddress ?? "", message.data?.thresholdUsd);
+            getWalletMonitor(slot).saveWalletAddress(message.data?.walletAddress ?? "", message.data?.thresholdUsd, message.data?.waitMinutes);
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
             ws.send(JSON.stringify({ type: "wallet_tracking_error", data: { slot: Number(slot), message: reason } }));
@@ -793,6 +806,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
               throw new Error("Otomatik alım durumu geçersiz.");
             }
             getWalletMonitor(slot).setAutoBuyRunning(message.data.enabled);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            ws.send(JSON.stringify({ type: "wallet_tracking_error", data: { slot: Number(slot), message: reason } }));
+          }
+        } else if (message.type === "wallet_token_remove") {
+          const slot = message.data?.slot ?? 0;
+          try {
+            getWalletMonitor(slot).removeToken(String(message.data?.mintAddress ?? ""));
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
             ws.send(JSON.stringify({ type: "wallet_tracking_error", data: { slot: Number(slot), message: reason } }));
