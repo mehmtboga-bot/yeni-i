@@ -59,13 +59,14 @@ export function WalletTrackingPanel({
   const savedThreshold1 = states[0]?.transferThresholdUsd ?? 100;
   const savedThreshold2 = states[1]?.transferThresholdUsd ?? 100;
   const [thresholds, setThresholds] = useState(["100", "100"]);
-  const savedWait = states[0]?.waitMinutes ?? 20;
-  const [waitMinutes, setWaitMinutes] = useState("20");
+  const savedWait1 = states[0]?.waitMinutes ?? 20;
+  const savedWait2 = states[1]?.waitMinutes ?? 20;
+  const [waitMinutes, setWaitMinutes] = useState(["20", "20"]);
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
-    setWaitMinutes(String(savedWait));
-  }, [savedWait]);
+    setWaitMinutes([String(savedWait1), String(savedWait2)]);
+  }, [savedWait1, savedWait2]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -117,8 +118,8 @@ export function WalletTrackingPanel({
             />
             <Button
               variant="outline"
-              onClick={() => onSaveAddress(slot, addresses[slot], state.followMode ? Number(thresholds[slot]) : undefined, state.waitMode ? Number(waitMinutes) : undefined)}
-              disabled={state.isWatching || !addresses[slot].trim() || (state.followMode === true && !(Number(thresholds[slot]) > 0)) || (state.waitMode === true && !(Number(waitMinutes) >= 1))}
+              onClick={() => onSaveAddress(slot, addresses[slot], state.followMode ? Number(thresholds[slot]) : undefined, state.waitMode ? Number(waitMinutes[slot]) : undefined)}
+              disabled={state.isWatching || !addresses[slot].trim() || (state.followMode === true && !(Number(thresholds[slot]) > 0)) || (state.waitMode === true && !(Number(waitMinutes[slot]) >= 1))}
               data-testid={`button-wallet-save-${slot + 1}`}
             >
               Cüzdanı Kaydet
@@ -126,20 +127,20 @@ export function WalletTrackingPanel({
           </div>
           {state.waitMode && (
             <div className="space-y-2 pt-2">
-              <Label htmlFor="wallet-wait-minutes">Bekleme süresi (dakika)</Label>
+              <Label htmlFor={`wallet-wait-minutes-${slot + 1}`}>Bekleme süresi (dakika)</Label>
               <Input
-                id="wallet-wait-minutes"
+                id={`wallet-wait-minutes-${slot + 1}`}
                 type="number"
                 min="1"
                 max="1440"
-                value={waitMinutes}
-                onChange={(event) => setWaitMinutes(event.target.value)}
+                value={waitMinutes[slot]}
+                onChange={(event) => setWaitMinutes((current) => current.map((value, index) => index === slot ? event.target.value : value))}
                 disabled={state.isWatching}
                 className="font-mono sm:w-40"
-                data-testid="input-wallet-wait-minutes"
+                data-testid={`input-wallet-wait-minutes-${slot + 1}`}
               />
               <p className="text-xs text-muted-foreground">
-                Cüzdan token çıkarınca likidite 20 saniyede bir kontrol edilir. Likidite çekilirse veya cüzdan yeni token çıkarıp eskisi rug görünürse takip bırakılır.
+                Cüzdan token çıkarınca likidite 20 saniyede bir kontrol edilir. Likidite 1.000 doların altına düşerse (2 kontrolde) veya cüzdan yeni token çıkarıp eskisi rug görünürse takip bırakılır.
                 Süre rug olmadan dolarsa, otomatik alım açıksa token alınır. Veri alınamaması tek başına rug sayılmaz.
               </p>
             </div>
