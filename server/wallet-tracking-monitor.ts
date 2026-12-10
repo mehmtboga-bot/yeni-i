@@ -19,7 +19,7 @@ const TOKEN_EXPIRY_CHECK_MS = 1_000;
 const MAX_TOKENS = 5;
 const WAIT_MODE_MAX_TOKENS = 4;
 const DEFAULT_WAIT_MINUTES = 20;
-const LIQUIDITY_CHECK_MS = 20_000;
+const LIQUIDITY_CHECK_MS = 40_000;
 const MIN_LIQUIDITY_USD = 1_000;
 const RECHECK_DELAY_MS = 3_000;
 const STALE_AFTER_MATURITY_MS = 2 * 60_000;
@@ -571,7 +571,7 @@ export class WalletTrackingMonitor {
             : undefined,
         ...(this.waitMode ? {
           trackingStatus: "tracking" as const,
-          trackingMessage: "Likidite 20 saniyede bir kontrol ediliyor.",
+          trackingMessage: "Likidite 40 saniyede bir kontrol ediliyor.",
           waitUntil: detectedAt + this.waitMinutes * 60_000,
         } : {}),
       };

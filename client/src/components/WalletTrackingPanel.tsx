@@ -141,7 +141,7 @@ export function WalletTrackingPanel({
                 data-testid={`input-wallet-wait-minutes-${slot + 1}`}
               />
               <p className="text-xs text-muted-foreground">
-                Cüzdan token çıkarınca likidite 20 saniyede bir kontrol edilir. Likidite 1.000 doların altına düşerse (2 kontrolde) veya cüzdan yeni token çıkarıp eskisi rug görünürse takip bırakılır.
+                Cüzdan token çıkarınca likidite 40 saniyede bir kontrol edilir. Likidite 1.000 doların altına düşerse (2 kontrolde) veya cüzdan yeni token çıkarıp eskisi rug görünürse takip bırakılır.
                 Süre rug olmadan dolarsa, otomatik alım açıksa token alınır. Veri alınamaması tek başına rug sayılmaz.
               </p>
             </div>
