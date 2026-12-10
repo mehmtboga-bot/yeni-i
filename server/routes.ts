@@ -98,8 +98,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   // ---- Cüzdan Takibi API ----
-  const WALLET_TRACKING_SLOTS = 2;
-  const MAX_WALLET_MINT_CARDS = 10;
+  const WALLET_TRACKING_SLOTS = 4;
+  const MAX_WALLET_MINT_CARDS = 16;
   const pendingWalletAutoBuys = new Set<string>();
   let autoBuyWatchedWalletMint: ((token: WalletMintEvent, generation: number, slot: number) => Promise<void>) | undefined;
   const walletTrackingMonitors: WalletTrackingMonitor[] = [];
