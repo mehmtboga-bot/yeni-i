@@ -26,7 +26,7 @@ const MAX_LP_LOGS = 30;
 const MINT_DISPLAY_DURATION = 3 * 60 * 1000;
 const LP_LOG_DURATION = 5 * 60 * 1000;
 
-type Tab = "console" | "dashboard" | "trade" | "wallet" | "files";
+type Tab = "console" | "dashboard" | "trade" | "wallet" | "wallet2" | "files";
 
 const DEFAULT_CONFIG: TradeConfig = {
   solAmount: 0.01,
@@ -179,6 +179,8 @@ const EMPTY_WALLET_TRACKING: WalletTrackingState = {
 const EMPTY_WALLET_TRACKINGS: WalletTrackingState[] = [
   { ...EMPTY_WALLET_TRACKING },
   { ...EMPTY_WALLET_TRACKING },
+  { ...EMPTY_WALLET_TRACKING },
+  { ...EMPTY_WALLET_TRACKING },
 ];
 
 function upsertWalletMint(tokens: WalletMintEvent[], token: WalletMintEvent) {
@@ -207,7 +209,7 @@ export default function Home() {
   const [traderReady, setTraderReady] = useState(false);
   const [solPriceUsd, setSolPriceUsd] = useState<number>(0);
   const [walletTrackingStates, setWalletTrackingStates] = useState<WalletTrackingState[]>(EMPTY_WALLET_TRACKINGS);
-  const [walletTrackingErrors, setWalletTrackingErrors] = useState(["", ""]);
+  const [walletTrackingErrors, setWalletTrackingErrors] = useState(["", "", "", ""]);
   const [tokenComparison, setTokenComparison] = useState<any[]>([]);
   // logIdRef'i localStorage'dan yüklenen logların max id'sinden başlat
   // böylece sayfa yenilenince yeni loglar çakışan key almaz
@@ -427,7 +429,7 @@ export default function Home() {
         setLpLogs(incomingLpLogs.slice(0, MAX_LP_LOGS));
       } else if (msg.type === "wallet_tracking_state") {
         setWalletTrackingStates(msg.data as WalletTrackingState[]);
-        setWalletTrackingErrors(["", ""]);
+        setWalletTrackingErrors(["", "", "", ""]);
       } else if (msg.type === "wallet_mint_detected" || msg.type === "wallet_mint_updated") {
         const { slot, token } = msg.data as { slot: number; token: WalletMintEvent };
         setWalletTrackingStates((current) => current.map((state, index) =>
@@ -512,6 +514,7 @@ export default function Home() {
     { id: "dashboard", label: "Dashboard", icon: (a) => <SquareIcon  active={a} /> },
     { id: "trade",     label: "Trade",    icon: (a) => <PlusIcon    active={a} /> },
     { id: "wallet",    label: "Cüzdan Takibi", icon: (a) => <span className={`h-5 w-5 flex items-center justify-center text-base font-bold leading-none ${a ? "text-primary" : ""}`}>%</span> },
+    { id: "wallet2",   label: "Cüzdan Takibi 2", icon: (a) => <span className={`h-5 w-5 flex items-center justify-center text-base font-bold leading-none ${a ? "text-primary" : ""}`}>&amp;</span> },
     { id: "files",     label: "Dosyalar", icon: (a) => <CircleIcon   active={a} /> },
   ];
 
@@ -745,6 +748,35 @@ export default function Home() {
           <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6">
             <WalletTrackingPanel
               states={walletTrackingStates}
+              slots={[0, 1]}
+              traderReady={traderReady}
+              openMints={activeBuyMints}
+              errors={walletTrackingErrors}
+              onSaveAddress={(slot, walletAddress, thresholdUsd, waitMinutes) =>
+                sendWalletTrackingMessage("wallet_tracking_save", { slot, walletAddress, thresholdUsd, waitMinutes })
+              }
+              onRemoveToken={(slot, mintAddress) =>
+                sendWalletTrackingMessage("wallet_token_remove", { slot, mintAddress })
+              }
+              onToggleWatching={(slot, enabled) =>
+                sendWalletTrackingMessage("wallet_tracking_toggle", { slot, enabled })
+              }
+              onToggleAutoBuy={(slot, enabled) =>
+                sendWalletTrackingMessage("wallet_auto_buy_toggle", { slot, enabled })
+              }
+              onBuy={(_slot, token) => handleBuy(token.mintAddress, token.name, token.symbol, "jupiter")}
+              onClear={(slot) =>
+                sendWalletTrackingMessage("wallet_tracking_clear", { slot })
+              }
+            />
+          </div>
+        </div>
+
+        <div className={`h-full overflow-y-auto ${activeTab === "wallet2" ? "block" : "hidden"}`}>
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6">
+            <WalletTrackingPanel
+              states={walletTrackingStates}
+              slots={[2, 3]}
               traderReady={traderReady}
               openMints={activeBuyMints}
               errors={walletTrackingErrors}

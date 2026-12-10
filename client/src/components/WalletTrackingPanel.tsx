@@ -9,6 +9,7 @@ import type { WalletMintEvent, WalletTrackingState } from "@shared/wallet-tracki
 
 interface WalletTrackingPanelProps {
   states: WalletTrackingState[];
+  slots: number[];
   traderReady: boolean;
   openMints: Set<string>;
   errors: string[];
@@ -43,6 +44,7 @@ const buyStatusLabel: Record<WalletMintEvent["autoBuyStatus"], string> = {
 
 export function WalletTrackingPanel({
   states,
+  slots,
   traderReady,
   openMints,
   errors,
@@ -53,37 +55,36 @@ export function WalletTrackingPanel({
   onBuy,
   onClear,
 }: WalletTrackingPanelProps) {
-  const [addresses, setAddresses] = useState(["", ""]);
-  const savedAddress1 = states[0]?.walletAddress ?? "";
-  const savedAddress2 = states[1]?.walletAddress ?? "";
-  const savedThreshold1 = states[0]?.transferThresholdUsd ?? 100;
-  const savedThreshold2 = states[1]?.transferThresholdUsd ?? 100;
-  const [thresholds, setThresholds] = useState(["100", "100"]);
-  const savedWait1 = states[0]?.waitMinutes ?? 20;
-  const savedWait2 = states[1]?.waitMinutes ?? 20;
-  const [waitMinutes, setWaitMinutes] = useState(["20", "20"]);
+  const [addresses, setAddresses] = useState(["", "", "", ""]);
+  const addressKey = states.map((state) => state.walletAddress).join("|");
+  const thresholdKey = states.map((state) => state.transferThresholdUsd ?? 100).join("|");
+  const waitKey = states.map((state) => state.waitMinutes ?? 20).join("|");
+  const [thresholds, setThresholds] = useState(["100", "100", "100", "100"]);
+  const [waitMinutes, setWaitMinutes] = useState(["20", "20", "20", "20"]);
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
-    setWaitMinutes([String(savedWait1), String(savedWait2)]);
-  }, [savedWait1, savedWait2]);
+    setAddresses(states.map((state) => state.walletAddress));
+  }, [addressKey]);
+
+  useEffect(() => {
+    setThresholds(states.map((state) => String(state.transferThresholdUsd ?? 100)));
+  }, [thresholdKey]);
+
+  useEffect(() => {
+    setWaitMinutes(states.map((state) => String(state.waitMinutes ?? 20)));
+  }, [waitKey]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    setThresholds([String(savedThreshold1), String(savedThreshold2)]);
-  }, [savedThreshold1, savedThreshold2]);
 
-  useEffect(() => {
-    setAddresses([savedAddress1, savedAddress2]);
-  }, [savedAddress1, savedAddress2]);
 
   return (
     <div className="grid gap-5 lg:grid-cols-2">
-      {states.map((state, slot) => (
+      {states.map((state, slot) => slots.includes(slot) ? (
         <div key={slot} className="space-y-5">
       <Card className="space-y-5 p-5" data-testid={`panel-wallet-tracking-${slot + 1}`}>
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -320,7 +321,7 @@ export function WalletTrackingPanel({
         </div>
       )}
         </div>
-      ))}
+      ) : null)}
     </div>
   );
 }
