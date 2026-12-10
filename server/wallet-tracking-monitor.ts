@@ -21,6 +21,7 @@ const WAIT_MODE_MAX_TOKENS = 4;
 const DEFAULT_WAIT_MINUTES = 20;
 const LIQUIDITY_CHECK_MS = 20_000;
 const MIN_LIQUIDITY_USD = 1_000;
+const RECHECK_DELAY_MS = 3_000;
 const STALE_AFTER_MATURITY_MS = 2 * 60_000;
 const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
 
@@ -64,9 +65,10 @@ export class WalletTrackingMonitor {
 
   constructor(emit: EventEmitter, slot = 0) {
     this.emit = emit;
-    // Cüzdan 1: tek cüzdan + 20 dk bekleme modu. Cüzdan 2: transfer zinciri takibi.
-    this.waitMode = slot === 0;
-    this.followMode = slot !== 0;
+    // Her iki cüzdan alanı da tek cüzdan + bekleme modunda çalışır.
+    // Transfer zinciri takibi (followMode) şu an kapalı; kod ileride açılabilmesi için duruyor.
+    this.waitMode = true;
+    this.followMode = false;
     this.configPath = path.join(DATA_DIR, slot === 0 ? "wallet-tracking.json" : `wallet-tracking-${slot + 1}.json`);
     this.loadConfig();
     this.expiryTimer = setInterval(() => {
@@ -684,17 +686,23 @@ export class WalletTrackingMonitor {
   private async runLiquidityCheck(mintAddress: string) {
     this.checkingLiquidity.add(mintAddress);
     try {
-      const result = await this.checkLiquidity(mintAddress);
+      let result = await this.checkLiquidity(mintAddress);
+      const isHealthy = (check: LiquidityCheck) => check.kind === "ok" && check.usd >= MIN_LIQUIDITY_USD;
+      if (!isHealthy(result)) {
+        // Veri gelmedi veya likidite düşük göründü: 1 kez daha kontrol et.
+        await new Promise((resolve) => setTimeout(resolve, RECHECK_DELAY_MS));
+        result = await this.checkLiquidity(mintAddress);
+      }
       const token = this.tokens.find((item) => item.mintAddress === mintAddress);
-      // API hatası veya veri yokluğu rug sayılmaz; yalnızca gelen veri likiditenin çekildiğini gösterirse.
+      // Tekrar kontrolde de veri gelmezse (API hatası) rug sayılmaz; yalnızca gelen veri eşiğin altındaysa.
       if (!token || token.trackingStatus !== "tracking" || result.kind !== "ok") return;
       token.liquidityUsd = result.usd;
       token.peakLiquidityUsd = Math.max(token.peakLiquidityUsd ?? 0, result.usd);
-      if (!this.isLiquidityHealthy(token, result.usd) && (token.peakLiquidityUsd ?? 0) > 0) {
+      if (!this.isLiquidityHealthy(token, result.usd)) {
         this.markClosed(
           token,
           "rugged",
-          `Likidite çekildi (${this.formatUsd(token.peakLiquidityUsd ?? 0)} → ${this.formatUsd(result.usd)}); takip bırakıldı.`,
+          `Likidite ${this.formatUsd(result.usd)}, ${this.formatUsd(MIN_LIQUIDITY_USD)} altında (2 kontrol); rug kabul edildi, takip bırakıldı.`,
         );
         this.emitState();
       } else {
