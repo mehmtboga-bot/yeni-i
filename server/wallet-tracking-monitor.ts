@@ -65,10 +65,10 @@ export class WalletTrackingMonitor {
 
   constructor(emit: EventEmitter, slot = 0) {
     this.emit = emit;
-    // Her iki cüzdan alanı da tek cüzdan + bekleme modunda çalışır.
-    // Transfer zinciri takibi (followMode) şu an kapalı; kod ileride açılabilmesi için duruyor.
+    // Tüm cüzdan alanları bekleme modunda çalışır (20 dk, likidite/rug kontrolü).
+    // Cüzdan 3 ve 4 ayrıca eşik üstü transferleri zincirleme takip eder.
     this.waitMode = true;
-    this.followMode = false;
+    this.followMode = slot >= 2; // yalnızca Cüzdan 3 ve 4 transfer zincirini takip eder
     this.configPath = path.join(DATA_DIR, slot === 0 ? "wallet-tracking.json" : `wallet-tracking-${slot + 1}.json`);
     this.loadConfig();
     this.expiryTimer = setInterval(() => {
@@ -586,7 +586,7 @@ export class WalletTrackingMonitor {
       if (this.waitMode && token.liquidityUsd) token.peakLiquidityUsd = token.liquidityUsd;
       this.emit("wallet_mint_detected", { ...token });
       this.emitState();
-      if (this.waitMode) void this.closeOlderTokens(mintAddress);
+      if (this.waitMode) void this.closeOlderTokens(mintAddress, wallet);
     }
 
     // Takip modu: bu işlemde token çıkmadıysa ve eşik üstü transfer varsa 2 sn sonra
@@ -643,9 +643,9 @@ export class WalletTrackingMonitor {
   }
 
   /** Cüzdan yeni token çıkardı: hâlâ izlenen eski tokenlere son bir likidite kontrolü yapar. */
-  private async closeOlderTokens(newMint: string) {
+  private async closeOlderTokens(newMint: string, creator: string) {
     const olderTokens = this.tokens.filter(
-      (token) => token.mintAddress !== newMint && token.trackingStatus === "tracking",
+      (token) => token.mintAddress !== newMint && token.trackingStatus === "tracking" && token.creator === creator,
     );
     for (const token of olderTokens) {
       const result = await this.checkLiquidity(token.mintAddress);
